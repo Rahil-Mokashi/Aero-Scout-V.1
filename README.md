@@ -21,4 +21,20 @@ Fill in `AeroScout\.env` (set `RUN_ONCE=true` for a first local run), then follo
 
 ## Screenshots
 
-_To add: a screenshot of the Google Sheet and of an alert message._
+Aero Scout is a headless scheduler with no UI, so the useful evidence is its test run and the alert it sends.
+
+**Test suite** (all 11 tests pass; CI runs the same suite on every push):
+
+![pytest run](docs/test-run.png)
+
+**Alert message** (produced by `NotificationManager.format_low_price_alert` with sample flight data, sent over WhatsApp, SMS and email):
+
+```text
+LOW PRICE ALERT
+
+Price: $199.99
+Origin: JFK
+Destination: LAX
+Departure: 2026-06-01
+Stops: 0
+```
