@@ -1,5 +1,7 @@
 # Aero Scout
 
+[![CI](https://github.com/Rahil-Mokashi/Aero-Scout-V.1/actions/workflows/ci.yml/badge.svg)](https://github.com/Rahil-Mokashi/Aero-Scout-V.1/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Python automation that watches flight prices for destinations stored in a Google Sheet and sends WhatsApp, SMS and email alerts when a cheaper fare appears. Prices come from SerpAPI Google Flights; the sheet is read and updated through Sheety.
 
 The full documentation (architecture, environment variables, Google Sheet layout, tests) is in [`AeroScout/README.md`](AeroScout/README.md).
