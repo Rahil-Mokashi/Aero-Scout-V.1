@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from .config import ConfigError, load_environment, read_int_setting
 from .data_manager import DataManager
-from .flight_data import FlightData, find_cheapest_flight
+from .flight_data import FlightData, find_cheapest_flight, format_money
 from .flight_search import FlightSearch
 from .history import FareHistory, HistoryError
 from .insights import Verdict, parse_price_insights
@@ -28,6 +28,7 @@ from .planner import (
     plan,
 )
 from .redact import redact
+from .replay import NEW_LOW, Past, Rule, should_alert
 
 
 DEFAULT_CHECK_INTERVAL_SECONDS = 60 * 60
@@ -45,6 +46,8 @@ class RouteResult:
     flight: FlightData | None = None
     stored_lowest: float | None = None
     verdict: Verdict | None = None
+    target: float | None = None
+    reasons: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
@@ -305,61 +308,89 @@ class AeroScoutApp:
 
         series_id, result.verdict = self._remember_fare(destination_code, flight, flight_response)
 
-        if stored_lowest is None:
+        result.target = self._target_price(destination)
+        is_new_low = should_alert(NEW_LOW, flight.price, Past(lowest=stored_lowest))
+        hits_target = self._hits_target(row_id, destination_code, flight.price, result.target)
+        if is_new_low:
+            before = format_money(stored_lowest, flight.currency)
+            result.reasons.append(f"New low. The lowest before was {before}.")
+        if hits_target:
+            result.reasons.append(f"Reached the target of {format_money(result.target, flight.currency)}.")
+
+        if result.reasons:
+            logger.info("Alert for %s at %s: %s", destination_code, flight.price, " ".join(result.reasons))
+            # Send first. If nobody could be told, nothing is saved, so the next
+            # cycle finds the same fare again and retries.
+            delivery = self._send_price_alerts(self._with_notes(flight, result), customer_emails)
+            if delivery.attempted and not delivery.delivered:
+                logger.error(
+                    "Every alert for %s failed. The sheet was not changed, so the next check retries.",
+                    destination_code,
+                )
+                result.status = "alert_failed"
+                result.detail = "Every configured alert channel failed."
+                return result
+
+            if delivery.delivered:
+                result.status = "alerted"
+                if series_id is not None:
+                    # Saved before the sheet, so a failed sheet update cannot cause a repeat.
+                    self._with_history(
+                        lambda history: history.add_alert(
+                            series_id,
+                            row_id,
+                            " and ".join(["New low"] * is_new_low + ["Target reached"] * hits_target),
+                            flight.price,
+                            sheet_lowest,
+                            at=int(self._now()),
+                            sheet_updated=not is_new_low,
+                        )
+                    )
+            else:
+                result.status = "recorded"
+                logger.warning(
+                    "Nothing was sent for %s: no alert channel is configured.", destination_code
+                )
+        else:
+            logger.info(
+                "No cheaper flight found for %s. Stored price: %s.", destination_code, stored_lowest
+            )
+
+        if result.target is not None:
+            self._with_history(
+                lambda history: history.save_target_check(
+                    row_id, self.origin_airport, destination_code, result.target, flight.price
+                )
+            )
+
+        if is_new_low:
+            self.data_manager.update_lowest_price(row_id, flight.price)
+            self._with_history(lambda history: history.mark_sheet_updated(row_id, sheet_lowest))
+        elif stored_lowest is None:
             self.data_manager.update_lowest_price(row_id, flight.price)
             logger.info(
                 "Stored %s as the starting price for %s. Later checks alert below it.",
                 flight.price,
                 destination_code,
             )
-            result.status = "baseline"
-            return result
-
-        if flight.price >= stored_lowest:
-            logger.info(
-                "No cheaper flight found for %s. Stored price: %s.", destination_code, stored_lowest
-            )
-            return result
-
-        logger.info(
-            "New low price found for %s: %s down from %s.",
-            destination_code,
-            flight.price,
-            stored_lowest,
-        )
-
-        # Send first. If nobody could be told, the old price stays in the sheet
-        # and the next cycle finds the same low again and retries.
-        delivery = self._send_price_alerts(self._with_notes(flight, result.verdict), customer_emails)
-        if delivery.attempted and not delivery.delivered:
-            logger.error(
-                "Every alert for %s failed. The sheet was not changed, so the next check retries.",
-                destination_code,
-            )
-            result.status = "alert_failed"
-            result.detail = "Every configured alert channel failed."
-            return result
-
-        if delivery.delivered:
-            result.status = "alerted"
-            # Saved before the sheet, so a failed sheet update cannot cause a repeat.
-            self._with_history(
-                lambda history: history.add_alert(
-                    series_id, row_id, "New low", flight.price, sheet_lowest, at=int(self._now())
-                )
-                if series_id is not None
-                else None
-            )
-        else:
-            logger.warning(
-                "New low for %s was saved, but nothing was sent: no alert channel is configured.",
-                destination_code,
-            )
-            result.status = "recorded"
-
-        self.data_manager.update_lowest_price(row_id, flight.price)
-        self._with_history(lambda history: history.mark_sheet_updated(row_id, sheet_lowest))
+            if not result.reasons:
+                result.status = "baseline"
         return result
+
+    def _hits_target(
+        self, row_id: int | str, destination: str, price: float, target: float | None
+    ) -> bool:
+        """Apply the optional `targetPrice` column."""
+        if target is None:
+            return False
+
+        def check(history: FareHistory) -> bool:
+            previous = history.last_target_check(row_id, self.origin_airport, destination, target)
+            return should_alert(Rule("target", target), price, Past(previous=previous))
+
+        # Without history there is no way to tell a crossing from a repeat, and
+        # a repeat every cycle would be worse than no target alert.
+        return bool(self._with_history(check))
 
     def _finish_earlier_update(
         self, row_id: int | str, destination: str, sheet_lowest: float | None
@@ -412,10 +443,11 @@ class AeroScoutApp:
         return self._with_history(save) or (None, None)
 
     @staticmethod
-    def _with_notes(flight: FlightData, verdict: Verdict | None) -> FlightData:
-        if verdict is None:
-            return flight
-        return replace(flight, notes=(f"Fare check: {verdict.label}. {verdict.reason}",))
+    def _with_notes(flight: FlightData, result: RouteResult) -> FlightData:
+        notes = [f"Why: {' '.join(result.reasons)}"]
+        if result.verdict:
+            notes.append(f"Fare check: {result.verdict.label}. {result.verdict.reason}")
+        return replace(flight, notes=tuple(notes))
 
     @staticmethod
     def _open_history() -> FareHistory | None:
@@ -476,11 +508,17 @@ class AeroScoutApp:
 
     @classmethod
     def _stored_lowest_price(cls, destination: dict[str, Any]) -> float | None:
-        try:
-            price = float(cls._raw_lowest_price(destination))
-        except (TypeError, ValueError):
-            return None
-        return price if math.isfinite(price) and price > 0 else None
+        return _positive(cls._raw_lowest_price(destination))
+
+    @classmethod
+    def _target_price(cls, destination: dict[str, Any]) -> float | None:
+        raw = destination.get("targetPrice")
+        target = _positive(raw)
+        if target is None and str(raw or "").strip():
+            logger.warning(
+                "Ignoring the targetPrice of %s, which is not a price.", cls._destination_code(destination)
+            )
+        return target
 
     def _travel_date(self, fixed_name: str, days_name: str, default_days: int) -> date:
         fixed = os.getenv(fixed_name, "").strip()
@@ -490,6 +528,14 @@ class AeroScoutApp:
             except ValueError:
                 raise ConfigError(f"{fixed_name} must look like 2027-01-31, not {fixed!r}.") from None
         return self._today() + timedelta(days=read_int_setting(days_name, default_days))
+
+
+def _positive(value: Any) -> float | None:
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
 
 
 def read_budget() -> int | None:

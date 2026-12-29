@@ -46,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if command == "history":
             return _show_history(args)
+        if command == "replay":
+            return _show_replay(args)
         if command == "plan":
             return _show_plan(args)
         return _check(args)
@@ -115,6 +117,14 @@ def _show_history(args) -> int:
     payload = cli.history_payload(history, args.route, args.depart)
     reply = cli.envelope("history", args.demo, cli.EXIT_OK, **payload)
     (cli.print_json if args.json else cli.print_history)(reply)
+    return cli.EXIT_OK
+
+
+def _show_replay(args) -> int:
+    history = _open_history(args)
+    trip = cli.find_trips(history, args.route, args.depart)[0]  # the most recently checked
+    payload = cli.envelope("replay", args.demo, cli.EXIT_OK, **cli.replay_payload(history, trip, args.rule))
+    (cli.print_json if args.json else cli.print_replay)(payload)
     return cli.EXIT_OK
 
 

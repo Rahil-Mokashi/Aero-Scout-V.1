@@ -16,6 +16,7 @@ from typing import Any
 from .history import FareHistory
 from .insights import PriceInsights
 from .logger import setup_logger
+from .replay import NEW_LOW, replay
 
 
 DEMO_LABEL = "Demo data"
@@ -40,18 +41,18 @@ class DemoRoute:
     end: int  # last fare before today
     today: int  # fare the demo search returns
     wobble: int  # size of the daily noise
-    sheet_lowest: int
     typical: tuple[int, int] | None = None
     stops: int = 0
+    target: int | None = None
 
 
 DEMO_ROUTES = (
-    DemoRoute("DXB", "Dubai", 45, 24400, 21200, 17850, 700, 19400, typical=(19000, 26500)),
-    DemoRoute("SIN", "Singapore", 45, 21800, 31900, 33600, 800, 20900, typical=(20500, 29000)),
-    DemoRoute("DEL", "Delhi", 45, 8450, 8450, 8450, 0, 8450),
-    DemoRoute("LHR", "London", 45, 61800, 58200, 56900, 2600, 52400, typical=(51000, 66000), stops=1),
-    DemoRoute("BKK", "Bangkok", 45, 19600, 15400, 14700, 520, 14900),
-    DemoRoute("NRT", "Tokyo", 3, 47200, 46100, 46800, 600, 45900, stops=1),
+    DemoRoute("DXB", "Dubai", 45, 24400, 21200, 17850, 700, typical=(19000, 26500)),
+    DemoRoute("SIN", "Singapore", 45, 21800, 31900, 33600, 800, typical=(20500, 29000)),
+    DemoRoute("DEL", "Delhi", 45, 8450, 8450, 8450, 0),
+    DemoRoute("LHR", "London", 45, 63800, 59600, 56900, 2600, (51000, 66000), stops=1, target=57000),
+    DemoRoute("BKK", "Bangkok", 45, 19600, 15400, 14200, 520),
+    DemoRoute("NRT", "Tokyo", 3, 47200, 46100, 46800, 600, stops=1),
 )
 
 
@@ -82,11 +83,11 @@ def build_demo_history(today: date, now: float | None = None) -> FareHistory:
 
     # A second trip on one route shows that travel dates are never mixed.
     delhi = next(route for route in DEMO_ROUTES if route.code == "DEL")
-    later = DemoRoute("DEL", delhi.city, 20, 7900, 7350, 7300, 180, 0)
+    later = DemoRoute("DEL", delhi.city, 20, 7900, 7350, 7300, 180)
     _seed_series(history, later, depart + timedelta(28), back + timedelta(28), now, " later")
 
     history.save_routes(
-        DEMO_ORIGIN, [(route.code, route.city, route.sheet_lowest) for route in DEMO_ROUTES]
+        DEMO_ORIGIN, [(route.code, route.city, min(demo_fares(route))) for route in DEMO_ROUTES]
     )
     _seed_searches(history, now)
     return history
@@ -114,9 +115,15 @@ def _seed_series(
         "nonstop" if route.stops == 0 else "any",
     )
     first_check = now - route.days * DAY
-    for index, fare in enumerate(demo_fares(route, note)):
+    fares = demo_fares(route, note)
+    for index, fare in enumerate(fares):
         insights = _demo_insights(route, first_check, with_history=index == 0)
         history.add_observation(series_id, fare, route.stops, insights, at=first_check + index * DAY)
+
+    # The alerts this tool would have sent, found with the real rule.
+    seen = [(first_check + index * DAY, float(fare)) for index, fare in enumerate(fares)]
+    for at, fare in replay(NEW_LOW, seen).alerts:
+        history.add_alert(series_id, "demo", "New low", fare, None, at=at, sheet_updated=True)
 
 
 def _demo_insights(route: DemoRoute, first_check: int, with_history: bool) -> PriceInsights:
@@ -142,7 +149,8 @@ class DemoSheet:
                 "id": number,
                 "city": route.city,
                 "iataCode": route.code,
-                "lowestPrice": route.sheet_lowest,
+                "lowestPrice": min(demo_fares(route)),
+                "targetPrice": route.target or "",
             }
             for number, route in enumerate(DEMO_ROUTES, start=2)
         ]

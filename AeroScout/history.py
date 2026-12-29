@@ -89,6 +89,16 @@ CREATE TABLE routes (
     active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     PRIMARY KEY (origin, destination)
 ) WITHOUT ROWID;
+
+-- The last fare compared with a target price, so a target alerts on crossing.
+CREATE TABLE targets (
+    sheet_row    TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    destination  TEXT NOT NULL,
+    target       REAL NOT NULL CHECK (target > 0),
+    last_fare    REAL NOT NULL CHECK (last_fare > 0),
+    PRIMARY KEY (sheet_row, origin, destination)
+) WITHOUT ROWID;
 """
 
 
@@ -249,7 +259,29 @@ class FareHistory:
                 [(origin, destination, city, low) for destination, city, low in routes],
             )
 
+    def save_target_check(
+        self, sheet_row: int | str, origin: str, destination: str, target: float, fare: float
+    ) -> None:
+        with self._write() as db:
+            db.execute(
+                "INSERT INTO targets (sheet_row, origin, destination, target, last_fare)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT (sheet_row, origin, destination)"
+                " DO UPDATE SET target = excluded.target, last_fare = excluded.last_fare",
+                (str(sheet_row), origin, destination, target, fare),
+            )
+
     # Reading
+
+    def last_target_check(
+        self, sheet_row: int | str, origin: str, destination: str, target: float
+    ) -> float | None:
+        """Return the last fare held against this target. A changed target starts afresh."""
+        row = self._one(
+            "SELECT last_fare FROM targets"
+            " WHERE sheet_row = ? AND origin = ? AND destination = ? AND target = ?",
+            (str(sheet_row), origin, destination, target),
+        )
+        return row["last_fare"] if row else None
 
     def searches_since(self, at: int) -> int:
         """Count searches made after a moment."""

@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from .app import CycleReport, RouteResult
 from .demo import DEMO_LABEL
@@ -17,6 +17,7 @@ from .flight_data import format_money
 from .history import FareHistory, Series
 from .insights import Verdict
 from .planner import Budget, monthly_searches
+from .replay import CAVEAT, NEW_LOW, Rule, replay
 
 
 SCHEMA_VERSION = "1.0"
@@ -63,6 +64,15 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     history = commands.add_parser("history", parents=[shared], help="show stored fares for a route")
     _add_route(history)
+
+    replay_command = commands.add_parser(
+        "replay", parents=[shared], help="show when an alert rule would have fired on stored fares"
+    )
+    _add_route(replay_command)
+    rule = replay_command.add_mutually_exclusive_group(required=True)
+    rule.add_argument("--target", type=_rule("target"), dest="rule", metavar="PRICE", help="fare reaches a price")
+    rule.add_argument("--drop", type=_rule("drop"), dest="rule", metavar="PERCENT", help="fare falls below the first one by a percentage")
+    rule.add_argument("--new-low", action="store_const", const=NEW_LOW, dest="rule", help="fare is the lowest so far")
     return parser
 
 
@@ -84,6 +94,17 @@ def _route(text: str) -> tuple[str, str]:
     if len(parts) != 2 or not all(part.isalnum() for part in parts):
         raise argparse.ArgumentTypeError("write the route like BOM-DXB")
     return parts[0], parts[1]
+
+
+def _rule(kind: str) -> Callable[[str], Rule]:
+    def read(text: str) -> Rule:
+        try:
+            return Rule(kind, float(text))
+        except ValueError as exc:
+            known = str(exc) if str(exc).startswith("A ") else f"{text!r} is not a number"
+            raise argparse.ArgumentTypeError(known) from None
+
+    return read
 
 
 def _iso_date(text: str) -> str:
@@ -128,6 +149,8 @@ def _route_payload(route: RouteResult) -> dict[str, Any]:
         "currency": flight.currency if flight else None,
         "stops": flight.stops if flight else None,
         "previous_lowest": route.stored_lowest,
+        "target_price": route.target,
+        "alert_reasons": route.reasons,
         "verdict": verdict_payload(route.verdict),
     }
 
@@ -223,6 +246,26 @@ def history_payload(
     return {"trips": trips}
 
 
+def replay_payload(history: FareHistory, trip: Series, rule: Rule) -> dict[str, Any]:
+    points = series_points(history, trip.id)
+    result = replay(rule, [(point["at"], point["price"]) for point in points])
+    lowest = result.lowest
+    return {
+        "trip": trip_payload(trip),
+        "rule": {"kind": rule.kind, "value": rule.value, "text": str(rule)},
+        "alerts": [{"at": iso_time(at), "price": price} for at, price in result.alerts],
+        "alert_count": len(result.alerts),
+        "lowest": {"at": iso_time(lowest[0]), "price": lowest[1]} if lowest else None,
+        "first_alert_above_lowest": result.gap,
+        "sample": {
+            "size": result.sample_size,
+            "observed": sum(point["source"] == "observed" for point in points),
+            "google": sum(point["source"] == "google" for point in points),
+        },
+        "caveat": CAVEAT,
+    }
+
+
 def iso_time(at: float) -> str:
     return datetime.fromtimestamp(int(at), timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -289,6 +332,27 @@ def print_history(payload: dict[str, Any]) -> None:
         for sent in trip["alerts"]:
             print(f"Alert sent {sent['at'][:10]}: {_money(sent['price'], trip['currency'])} ({sent['reason']})")
         print()
+
+
+def print_replay(payload: dict[str, Any]) -> None:
+    _print_label(payload)
+    trip, lowest, sample = payload["trip"], payload["lowest"], payload["sample"]
+    currency = trip["currency"]
+    print(_trip_title(trip))
+    print(f"Rule: {payload['rule']['text']}\n")
+    if payload["alerts"]:
+        _print_table(
+            ("ALERT", "FARE"), [(a["at"][:10], _money(a["price"], currency)) for a in payload["alerts"]]
+        )
+    else:
+        print("This rule would not have sent an alert.")
+    print(f"\nLowest fare seen: {_money(lowest['price'], currency)} on {lowest['at'][:10]}.")
+    if payload["alerts"]:
+        print(f"The first alert was {_money(payload['first_alert_above_lowest'], currency)} above that.")
+    print(
+        f"Based on {sample['size']} fares: {sample['observed']} of your checks and "
+        f"{sample['google']} from Google's history. {payload['caveat']}"
+    )
 
 
 def _trip_title(trip: dict[str, Any]) -> str:
