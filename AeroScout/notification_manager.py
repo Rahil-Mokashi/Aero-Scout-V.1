@@ -14,9 +14,11 @@ from twilio.rest import Client
 try:
     from .config import load_environment
     from .logger import setup_logger
+    from .redact import redact
 except ImportError:
     from config import load_environment
     from logger import setup_logger
+    from redact import redact
 
 
 logger = setup_logger(__name__)
@@ -117,7 +119,7 @@ class NotificationManager:
                 smtp.send_message(message)
         except (OSError, smtplib.SMTPException) as exc:
             logger.exception("Email notification failed for %s recipients.", len(recipient_list))
-            raise NotificationError(f"Email notification failed: {exc}") from exc
+            raise NotificationError(f"Email notification failed: {redact(exc)}") from None
 
         logger.info("Sent email notification to %s recipients.", len(recipient_list))
 
@@ -153,7 +155,7 @@ class NotificationManager:
                 len(recipients),
                 response_body,
             )
-            raise NotificationError(f"Resend email notification failed: {exc}{response_body}") from exc
+            raise NotificationError(f"Resend email notification failed: {redact(exc)}{redact(response_body)}") from None
 
         logger.info("Sent Resend email notification to %s recipients.", len(recipients))
 
@@ -176,7 +178,7 @@ class NotificationManager:
             message = client.messages.create(body=body, from_=from_number, to=to_number)
         except TwilioRestException as exc:
             logger.exception("Twilio notification failed for recipient %s.", to_number)
-            raise NotificationError(f"Twilio notification failed: {exc}") from exc
+            raise NotificationError(f"Twilio notification failed: {redact(exc)}") from None
 
         logger.info("Sent Twilio notification to %s.", to_number)
         return str(message.sid)

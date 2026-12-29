@@ -11,9 +11,11 @@ import requests_cache
 try:
     from .config import load_environment
     from .logger import setup_logger
+    from .redact import redact, register_secret
 except ImportError:
     from config import load_environment
     from logger import setup_logger
+    from redact import redact, register_secret
 
 
 logger = setup_logger(__name__)
@@ -41,6 +43,7 @@ class FlightSearch:
         self.api_key = api_key or os.getenv("SERPAPI_API_KEY", "")
         if not self.api_key:
             raise FlightSearchError("SERPAPI_API_KEY is required.")
+        register_secret(self.api_key)
 
         self.timeout = timeout
         self.session = session or requests_cache.CachedSession(
@@ -113,8 +116,8 @@ class FlightSearch:
         except requests.RequestException as exc:
             logger.exception("SerpAPI request failed for %s to %s.", origin, destination)
             raise FlightSearchError(
-                f"SerpAPI flight search failed for {origin} to {destination}: {exc}"
-            ) from exc
+                f"SerpAPI flight search failed for {origin} to {destination}: {redact(exc)}"
+            ) from None  # the cause holds the request URL, which contains the key
 
         try:
             data = response.json()
@@ -128,7 +131,7 @@ class FlightSearch:
 
         if "error" in data:
             logger.error("SerpAPI error for %s to %s: %s", origin, destination, data["error"])
-            raise FlightSearchError(f"SerpAPI error: {data['error']}")
+            raise FlightSearchError(f"SerpAPI error: {redact(data['error'])}")
 
         data["search_metadata"] = {
             **data.get("search_metadata", {}),

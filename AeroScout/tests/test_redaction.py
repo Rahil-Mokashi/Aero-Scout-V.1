@@ -1,0 +1,103 @@
+import logging
+import traceback
+
+import pytest
+import requests
+
+from AeroScout.data_manager import DataManager, DataManagerError
+from AeroScout.flight_search import FlightSearch, FlightSearchError
+from AeroScout.logger import setup_logger
+from AeroScout.redact import redact
+
+
+FAKE_KEY = "fake+serp/key-0123456789"
+
+
+class UnauthorizedSession:
+    """Return a real requests 401 response, whose error text contains the URL."""
+
+    def get(self, url, params, timeout):
+        response = requests.Response()
+        response.status_code = 401
+        response.reason = "Unauthorized"
+        response.url = requests.Request("GET", url, params=params).prepare().url
+        return response
+
+
+class OfflineSession:
+    """Fail the way urllib3 does, with the query string in the message."""
+
+    def get(self, url, params, timeout):
+        path = requests.Request("GET", url, params=params).prepare().path_url
+        raise requests.ConnectionError(f"Max retries exceeded with url: {path} (refused)")
+
+
+@pytest.fixture
+def log_file(tmp_path, monkeypatch):
+    """Attach a fresh, really configured log file to the search module."""
+    path = tmp_path / "leak-check.log"
+    monkeypatch.setenv("LOG_FILE", str(path))
+    fresh = setup_logger(f"leak-check-{tmp_path.name}")
+    monkeypatch.setattr("AeroScout.flight_search.logger", fresh)
+    monkeypatch.setattr("AeroScout.data_manager.logger", fresh)
+    yield path
+    for handler in list(fresh.handlers):
+        handler.close()
+        fresh.removeHandler(handler)
+
+
+@pytest.mark.parametrize("session", [UnauthorizedSession(), OfflineSession()])
+@pytest.mark.parametrize("key_from_env", [True, False])
+def test_serpapi_key_never_reaches_exception_or_log(monkeypatch, log_file, session, key_from_env):
+    if key_from_env:
+        monkeypatch.setenv("SERPAPI_API_KEY", FAKE_KEY)
+    search = FlightSearch(api_key=None if key_from_env else FAKE_KEY, session=session)
+
+    with pytest.raises(FlightSearchError) as caught:
+        search.check_flights("BOM", "DXB", "2030-01-01", "2030-01-08")
+
+    log_text = log_file.read_text(encoding="utf-8")
+    shown = "".join(traceback.format_exception(caught.value))
+    assert "SerpAPI request failed" in log_text
+    assert "Traceback" in log_text
+    for text in (str(caught.value), shown, log_text):
+        assert FAKE_KEY not in text
+        assert "fake%2Bserp%2Fkey-0123456789" not in text
+        assert "0123456789" not in text
+
+
+def test_sheety_address_and_token_are_not_shown(monkeypatch, log_file):
+    monkeypatch.setenv("SHEETY_BEARER_TOKEN", "sheety-token-123456")
+
+    class Session:
+        headers: dict = {}
+
+        def request(self, method, url, timeout, **kwargs):
+            raise requests.ConnectionError(f"{url} refused Authorization: Bearer sheety-token-123456")
+
+    manager = DataManager(base_url="https://api.sheety.co/private-user/flights", session=Session())
+    with pytest.raises(DataManagerError) as caught:
+        manager.get_destination_data()
+
+    for text in (str(caught.value), log_file.read_text(encoding="utf-8")):
+        assert "private-user" not in text
+        assert "sheety-token-123456" not in text
+
+
+def test_redact_keeps_ordinary_text():
+    assert redact("No cheaper flight found for DXB. Stored price: 300.") == (
+        "No cheaper flight found for DXB. Stored price: 300."
+    )
+
+
+def test_formatter_cleans_the_traceback_cached_on_the_record():
+    from AeroScout.logger import RedactingFormatter
+
+    try:
+        raise ValueError("url?api_key=abcdef123456&x=1")
+    except ValueError as exc:
+        record = logging.LogRecord("t", logging.ERROR, "f", 1, "failed", (), (type(exc), exc, exc.__traceback__))
+    text = RedactingFormatter("%(message)s").format(record)
+    assert "abcdef123456" not in text
+    assert "abcdef123456" not in record.exc_text
+    assert "&x=1" in text

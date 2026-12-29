@@ -14,9 +14,11 @@ import requests
 try:
     from .config import load_environment
     from .logger import setup_logger
+    from .redact import redact, register_secret
 except ImportError:
     from config import load_environment
     from logger import setup_logger
+    from redact import redact, register_secret
 
 
 logger = setup_logger(__name__)
@@ -42,6 +44,7 @@ class DataManager:
         self.base_url = (base_url or os.getenv("SHEETY_BASE_URL", "")).rstrip("/")
         if not self.base_url:
             raise DataManagerError("SHEETY_BASE_URL is required.")
+        register_secret(self.base_url)
 
         self.timeout = timeout
         self.session = session or requests.Session()
@@ -101,18 +104,20 @@ class DataManager:
             response = self.session.request(method, url, timeout=self.timeout, **kwargs)
             response.raise_for_status()
         except requests.RequestException as exc:
-            logger.exception("Sheety API request failed: %s %s", method, url)
-            raise DataManagerError(f"Sheety {method} request failed for {url}: {exc}") from exc
+            logger.exception("Sheety API request failed: %s %s", method, resource)
+            raise DataManagerError(
+                f"Sheety {method} request failed for {resource}: {redact(exc)}"
+            ) from None
 
         try:
             data = response.json()
         except ValueError as exc:
-            logger.exception("Sheety returned invalid JSON: %s %s", method, url)
-            raise DataManagerError(f"Sheety returned invalid JSON for {url}.") from exc
+            logger.exception("Sheety returned invalid JSON: %s %s", method, resource)
+            raise DataManagerError(f"Sheety returned invalid JSON for {resource}.") from exc
 
         if not isinstance(data, dict):
             logger.error("Sheety returned unexpected response type: %s", type(data).__name__)
-            raise DataManagerError(f"Sheety returned an unexpected response for {url}.")
+            raise DataManagerError(f"Sheety returned an unexpected response for {resource}.")
 
         return data
 
