@@ -5,7 +5,10 @@ import pytest
 
 pytest.importorskip("fastapi", reason="the dashboard packages are optional")
 
-from fastapi.testclient import TestClient  # noqa: E402
+try:
+    from fastapi.testclient import TestClient
+except (ImportError, RuntimeError):
+    pytest.skip("the test client needs the httpx2 package", allow_module_level=True)
 
 from AeroScout.dashboard import app as dashboard_app  # noqa: E402
 from AeroScout.dashboard.app import create_demo_dashboard, create_live_dashboard  # noqa: E402

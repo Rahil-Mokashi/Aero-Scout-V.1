@@ -25,9 +25,14 @@ Recommended columns:
 - city
 - iataCode
 - lowestPrice
+- targetPrice (optional)
 - id
 
 Sheety creates the `id` field automatically for each row.
+
+You can leave `lowestPrice` empty. The first check fills it in without sending an alert. Text that is not a number, such as `cheap`, makes Aero Scout skip the row with a warning.
+
+Fill in `targetPrice` to get one alert when the fare reaches that price. Without the column, only new lows send alerts.
 
 ### users
 
@@ -47,6 +52,8 @@ If Google Forms creates a column named `Email Address`, Sheety may expose it as 
 2. Enable API access for both tabs:
    - `prices`
    - `users`
+
+   Allow `PUT` as well as `GET` for `prices`, so the lowest price can be updated.
 3. Copy the project base URL into `SHEETY_BASE_URL`.
 4. Add either bearer token authentication or basic authentication in `.env`.
 
