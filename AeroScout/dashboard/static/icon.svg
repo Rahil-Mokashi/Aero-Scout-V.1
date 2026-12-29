@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect width="48" height="48" rx="6" fill="#ffcc00"/>
+  <symbol id="plane" viewBox="0 0 48 48">
+    <path fill="currentColor" d="M43 7.5c-1.800-1.800-5-1.400-7.300.9l-7 7L10.500 10 7 13.500l14 9.200-7 7-6.200-.9L5 31.600l8 3.400 3.400 8 2.800-2.800-.9-6.200 7-7 9.200 14 3.500-3.500-5.400-18.200 7-7c2.300-2.300 2.900-5.300 1.400-6.800z"/>
+  </symbol>
+  <use href="#plane" color="#1a1a1a"/>
+</svg>

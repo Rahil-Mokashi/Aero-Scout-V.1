@@ -19,15 +19,7 @@ from . import cli
 from .app import DEFAULT_CHECK_INTERVAL_SECONDS, AeroScoutApp
 from .config import ConfigError, load_environment, read_int_setting
 from .data_manager import DataManagerError
-from .demo import (
-    DEMO_BUDGET,
-    DEMO_ORIGIN,
-    DemoFlightSearch,
-    DemoNotifier,
-    DemoSheet,
-    build_demo_history,
-    demo_dates,
-)
+from .demo import DEMO_BUDGET, build_demo_app, build_demo_history
 from .flight_search import FlightSearchError
 from .history import FareHistory, HistoryError
 from .logger import setup_logger
@@ -67,7 +59,7 @@ def _check(args) -> int:
     if args.json and not run_once:
         raise ConfigError("--json prints one result, so use it with --once.")
 
-    app = _demo_app() if args.demo else _real_app()
+    app = build_demo_app() if args.demo else _real_app()
     if not run_once:
         logger.info("Running Aero Scout every %s seconds.", interval_seconds)
         app.run_forever(interval_seconds=interval_seconds)
@@ -85,7 +77,7 @@ def _check(args) -> int:
 
 def _show_plan(args) -> int:
     interval_seconds = read_int_setting("CHECK_INTERVAL_SECONDS", DEFAULT_CHECK_INTERVAL_SECONDS)
-    app = _demo_app(monthly_budget=DEMO_BUDGET) if args.demo else _real_app()
+    app = build_demo_app(monthly_budget=DEMO_BUDGET) if args.demo else _real_app()
     payload = cli.envelope("plan", args.demo, cli.EXIT_OK, **cli.plan_payload(app, interval_seconds))
     (cli.print_json if args.json else cli.print_plan)(payload)
     return cli.EXIT_OK
@@ -97,19 +89,6 @@ def _real_app() -> AeroScoutApp:
     except (DataManagerError, FlightSearchError) as exc:
         # While starting up, these mean a missing setting.
         raise ConfigError(str(exc)) from None
-
-
-def _demo_app(**options) -> AeroScoutApp:
-    today = date.today()
-    return AeroScoutApp(
-        DemoSheet(),
-        DemoFlightSearch(),
-        DemoNotifier(),
-        history=build_demo_history(today),
-        origin_airport=DEMO_ORIGIN,
-        travel_dates=demo_dates(today),
-        **options,
-    )
 
 
 def _show_history(args) -> int:

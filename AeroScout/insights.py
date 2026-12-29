@@ -76,10 +76,10 @@ def judge(
         return Verdict("Typical", f"Inside {span}.", "google_range", count)
 
     if count < MIN_OWN_POINTS:
+        seen = f"only {count} earlier {'check' if count == 1 else 'checks'}" if count else "no earlier checks"
         return Verdict(
             "Not enough data",
-            f"No typical range from Google, and only {count} earlier "
-            f"{'check' if count == 1 else 'checks'} of this trip. At least {MIN_OWN_POINTS} are needed.",
+            f"No typical range from Google, and {seen} of this trip. At least {MIN_OWN_POINTS} are needed.",
             "none",
             count,
         )

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Departures | Aero Scout</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/theme.js"></script>
+  <script src="/static/app.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="sign">
+    <div class="sign-inner">
+      <a class="brand" href="#/">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><use href="/static/icon.svg#plane"></use></svg>
+        Aero Scout
+      </a>
+      <span id="demo-tag" class="demo-tag" hidden>Demo data, all fares made up</span>
+      <button id="theme" type="button" class="theme-button">Dark theme</button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"><p class="message">Loading fares</p></main>
+  <footer>
+    This page only reads stored fares. It cannot search, send alerts or change your sheet.
+  </footer>
+  <noscript><p class="message">This dashboard needs JavaScript to draw its charts.</p></noscript>
+</body>
+</html>

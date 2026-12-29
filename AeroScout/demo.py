@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+from .app import AeroScoutApp
+from .flight_search import SearchCounter
 from .history import FareHistory
 from .insights import PriceInsights
 from .logger import setup_logger
@@ -96,11 +98,24 @@ def build_demo_history(today: date, now: float | None = None) -> FareHistory:
 def _seed_searches(history: FareHistory, now: int) -> None:
     """Invent a search count: one route after another, with a fallback where needed."""
     for day in range(30, 0, -1):
-        for position, route in enumerate(DEMO_ROUTES):
-            if day > route.days:
-                continue
-            for _ in range(2 if route.stops else 1):
-                history.count_search(DEMO_ORIGIN, route.code, at=now - day * DAY + position * 2 * 3600)
+        for route in DEMO_ROUTES:
+            if day <= route.days:
+                for _ in range(2 if route.stops else 1):
+                    history.count_search(DEMO_ORIGIN, route.code, at=now - day * DAY)
+
+
+def build_demo_app(**options: Any) -> AeroScoutApp:
+    """Return the real app, wired to stand-ins only."""
+    today = date.today()
+    return AeroScoutApp(
+        DemoSheet(),
+        DemoFlightSearch(),
+        DemoNotifier(),
+        history=build_demo_history(today),
+        origin_airport=DEMO_ORIGIN,
+        travel_dates=demo_dates(today),
+        **options,
+    )
 
 
 def _seed_series(
@@ -171,10 +186,15 @@ class DemoSheet:
 class DemoFlightSearch:
     """Stands in for FlightSearch and answers in SerpAPI's shape."""
 
+    counter: SearchCounter | None = None
+
     def check_flights(
         self, origin: str, destination: str, from_date: str, return_date: str, is_direct: bool = True
     ) -> dict[str, Any]:
         route = next(route for route in DEMO_ROUTES if route.code == destination)
+        for _ in range(2 if route.stops else 1):
+            if self.counter:
+                self.counter.begin(origin, destination)
         response: dict[str, Any] = {
             "search_parameters": {"currency": DEMO_CURRENCY},
             "search_metadata": {
