@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from AeroScout import app as app_module
 from AeroScout import main as main_module
-from AeroScout.main import AeroScoutApp, ConfigError
+from AeroScout.main import AeroScoutApp
+from AeroScout.config import ConfigError
 from fakes import SEARCH_DOWN, FakeNotifier, FakeSearch, FakeSheet
 
 
@@ -141,7 +143,7 @@ def test_loop_survives_a_sheet_outage(monkeypatch):
         if len(sleeps) == 2:
             raise Stop
 
-    monkeypatch.setattr(main_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
     with pytest.raises(Stop):
         app.run_forever(interval_seconds=60)
     assert sleeps == [60, 60]
@@ -153,7 +155,7 @@ def test_run_once_exit_code(monkeypatch, price, code):
     app, _, _ = build([row(1, "DXB", 300)], {"DXB": price})
     monkeypatch.setenv("RUN_ONCE", "true")
     monkeypatch.setattr(main_module, "AeroScoutApp", lambda: app)
-    assert main_module.main() == code
+    assert main_module.main([]) == code
 
 
 def test_missing_settings_give_exit_code_2_without_a_traceback(tmp_path):

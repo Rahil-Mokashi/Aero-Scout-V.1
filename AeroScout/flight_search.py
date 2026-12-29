@@ -132,6 +132,7 @@ class FlightSearch:
         data["search_metadata"] = {
             **data.get("search_metadata", {}),
             "direct_only": direct_only,
+            "from_cache": bool(getattr(response, "from_cache", False)),
             "origin": origin,
             "destination": destination,
             "from_date": from_date,

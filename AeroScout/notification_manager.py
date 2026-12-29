@@ -12,6 +12,7 @@ from twilio.base.exceptions import TwilioException
 from twilio.rest import Client
 
 from .config import load_environment
+from .flight_data import format_money
 from .logger import setup_logger
 from .redact import redact
 
@@ -174,14 +175,17 @@ class NotificationManager:
     @staticmethod
     def format_low_price_alert(flight: FlightAlert) -> str:
         """Create the standard low-price alert message."""
-        return (
+        price = format_money(flight.price, getattr(flight, "currency", "USD"))
+        message = (
             "LOW PRICE ALERT\n\n"
-            f"Price: ${flight.price:,.2f}\n"
+            f"Price: {price}\n"
             f"Origin: {flight.origin}\n"
             f"Destination: {flight.destination}\n"
             f"Departure: {flight.departure_date}\n"
             f"Stops: {flight.stops}"
         )
+        notes = getattr(flight, "notes", ())
+        return "\n".join([message, "", *notes]) if notes else message
 
     def _send_twilio_message(self, body: str, from_number: str, to_number: str) -> str:
         try:
