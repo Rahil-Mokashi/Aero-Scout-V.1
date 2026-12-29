@@ -18,10 +18,20 @@ from .history import FareHistory, HistoryError
 from .insights import Verdict, parse_price_insights
 from .logger import setup_logger
 from .notification_manager import NotificationManager
+from .planner import (
+    DAY,
+    WINDOW_DAYS,
+    Budget,
+    Candidate,
+    PlannedCheck,
+    monthly_searches,
+    plan,
+)
 from .redact import redact
 
 
 DEFAULT_CHECK_INTERVAL_SECONDS = 60 * 60
+SERPAPI_FREE_SEARCHES = 250  # a month, on the free plan as listed in December 2026
 logger = setup_logger(__name__)
 
 
@@ -60,6 +70,26 @@ class Delivery:
     delivered: int = 0
 
 
+class HistoryCounter:
+    """Keep the search count in the history file."""
+
+    def __init__(self, app: "AeroScoutApp") -> None:
+        self._app = app
+
+    def begin(self, origin: str, destination: str) -> int | None:
+        app = self._app
+        search_id = app._with_history(
+            lambda history: history.count_search(origin, destination, at=int(app._now()))
+        )
+        if search_id is None and app.monthly_budget is not None:
+            raise HistoryError("The search was not made, because it could not be counted.")
+        return search_id
+
+    def cancel(self, token: int | None) -> None:
+        if token is not None:
+            self._app._with_history(lambda history: history.uncount_search(token))
+
+
 class AeroScoutApp:
     """Coordinate sheet reads, flight searches, price updates, and alerts."""
 
@@ -72,6 +102,7 @@ class AeroScoutApp:
         history: FareHistory | None = None,
         origin_airport: str | None = None,
         travel_dates: tuple[date, date] | None = None,
+        monthly_budget: int | None = None,
         today: Callable[[], date] = date.today,
         now: Callable[[], float] = time.time,
     ) -> None:
@@ -90,6 +121,12 @@ class AeroScoutApp:
 
         self.refresh_dates()
         self.history = history or self._open_history()
+        self._loop_interval: int | None = None
+
+        self.monthly_budget = monthly_budget or read_budget()
+        if self.monthly_budget is not None and self.history is None:
+            raise ConfigError("MONTHLY_SEARCH_BUDGET needs a working HISTORY_DB to count searches.")
+        self.flight_search.counter = HistoryCounter(self)
 
     def refresh_dates(self) -> None:
         """Work out the travel dates for this cycle, so rolling dates keep rolling."""
@@ -117,9 +154,14 @@ class AeroScoutApp:
         destinations = self.data_manager.get_destination_data()
         customer_emails = self.data_manager.get_customer_emails()
 
-        report = CycleReport()
-        for destination in destinations:
-            report.routes.append(self._check_safely(destination, customer_emails))
+        self._save_routes(destinations)
+        self._warn_about_quota(len(destinations))
+
+        if self.monthly_budget is None:
+            results = [self._check_safely(row, customer_emails) for row in destinations]
+        else:
+            results = self._check_within_budget(destinations, customer_emails)
+        report = CycleReport(results)
 
         failed = len(report.failed_routes)
         if failed:
@@ -132,6 +174,7 @@ class AeroScoutApp:
 
     def run_forever(self, interval_seconds: int = DEFAULT_CHECK_INTERVAL_SECONDS) -> None:
         """Run the price-check cycle forever with a fixed sleep interval."""
+        self._loop_interval = interval_seconds
         while True:
             try:
                 self.run_once()
@@ -140,6 +183,91 @@ class AeroScoutApp:
             except Exception:
                 logger.exception("This price check failed. Trying again in %s seconds.", interval_seconds)
             time.sleep(interval_seconds)
+
+    # Search budget
+
+    def budget(self) -> Budget | None:
+        """Return the budget and what has been used of it."""
+        if self.monthly_budget is None:
+            return None
+        return read_usage(self.history, self.monthly_budget, int(self._now()))
+
+    def plan_checks(self) -> list[PlannedCheck]:
+        """Return the current order of routes without searching for anything."""
+        return self._planned(self.data_manager.get_destination_data())
+
+    def _planned(self, rows: list[dict[str, Any]]) -> list[PlannedCheck]:
+        lows = {self._destination_code(row): self._stored_lowest_price(row) for row in rows if self._usable(row)}
+        return plan_routes(
+            self.history,
+            [(self.origin_airport, code, low) for code, low in lows.items()],
+            date.fromisoformat(self.from_date),
+            self._today(),
+            int(self._now()),
+        )
+
+    def _check_within_budget(
+        self, rows: list[dict[str, Any]], customer_emails: list[str]
+    ) -> list[RouteResult]:
+        """Check the most important routes first, and stop before the budget runs out."""
+        results: dict[int, RouteResult] = {
+            index: self._check_safely(row, customer_emails)  # skipped without a search
+            for index, row in enumerate(rows)
+            if not self._usable(row)
+        }
+        planned = self._planned(rows)
+        gap = self.budget().shortest_gap(len(planned))
+
+        for check in planned:
+            last = self.history.last_search(self.origin_airport, check.destination)
+            too_soon = last is not None and self._now() - last < gap
+            for index, row in enumerate(rows):
+                if index in results or self._destination_code(row) != check.destination:
+                    continue
+                if too_soon:
+                    results[index] = self._deferred(check, "Checked recently enough for this budget.")
+                elif not self.budget().allows_a_route:
+                    results[index] = self._deferred(check, "The search budget is used up for now.")
+                else:
+                    results[index] = self._check_safely(row, customer_emails)
+        return [results[index] for index in sorted(results)]
+
+    @staticmethod
+    def _deferred(check: PlannedCheck, why: str) -> RouteResult:
+        logger.info("Not checking %s now. %s", check.destination, why)
+        return RouteResult(check.destination, "deferred", why)
+
+    def _warn_about_quota(self, routes: int) -> None:
+        """Say once, at the start of a loop, if it would outgrow the free plan."""
+        interval, self._loop_interval = self._loop_interval, None
+        if interval is None or self.monthly_budget is not None:
+            return
+        fewest, most = monthly_searches(routes, interval)
+        if fewest > SERPAPI_FREE_SEARCHES:
+            logger.warning(
+                "%s routes every %s seconds need %s to %s searches in 30 days. SerpAPI's free plan "
+                "has %s a month. Set MONTHLY_SEARCH_BUDGET to stay within a limit.",
+                routes,
+                interval,
+                fewest,
+                most,
+                SERPAPI_FREE_SEARCHES,
+            )
+
+    def _save_routes(self, rows: list[dict[str, Any]]) -> None:
+        routes = [
+            (self._destination_code(row), str(row.get("city") or ""), self._stored_lowest_price(row))
+            for row in rows
+            if self._usable(row)
+        ]
+        self._with_history(lambda history: history.save_routes(self.origin_airport, routes))
+
+    @classmethod
+    def _usable(cls, row: dict[str, Any]) -> bool:
+        priced = cls._is_blank_price(row) or cls._stored_lowest_price(row) is not None
+        return bool(row.get("id") and cls._destination_code(row) and priced)
+
+    # One route
 
     def _check_safely(self, destination: dict[str, Any], customer_emails: list[str]) -> RouteResult:
         try:
@@ -154,13 +282,11 @@ class AeroScoutApp:
     ) -> RouteResult:
         row_id = destination.get("id")
         destination_code = self._destination_code(destination)
-        is_new_row = self._is_blank_price(destination)
-        sheet_lowest = None if is_new_row else self._stored_lowest_price(destination)
-
-        if not row_id or not destination_code or (sheet_lowest is None and not is_new_row):
+        if not self._usable(destination):
             logger.warning("Skipping incomplete destination row: %s", destination)
             return RouteResult(destination_code, "skipped", "The sheet row is incomplete or invalid.")
 
+        sheet_lowest = self._stored_lowest_price(destination)  # None on a new row
         stored_lowest = self._finish_earlier_update(row_id, destination_code, sheet_lowest)
         flight_response = self.flight_search.check_flights(
             origin=self.origin_airport,
@@ -364,3 +490,42 @@ class AeroScoutApp:
             except ValueError:
                 raise ConfigError(f"{fixed_name} must look like 2027-01-31, not {fixed!r}.") from None
         return self._today() + timedelta(days=read_int_setting(days_name, default_days))
+
+
+def read_budget() -> int | None:
+    """Read MONTHLY_SEARCH_BUDGET. Unset means no limit."""
+    if not os.getenv("MONTHLY_SEARCH_BUDGET", "").strip():
+        return None
+    budget = read_int_setting("MONTHLY_SEARCH_BUDGET", 0)
+    if budget < 2:
+        raise ConfigError("MONTHLY_SEARCH_BUDGET must be at least 2, because one route can need 2 searches.")
+    return budget
+
+
+def read_usage(history: FareHistory, monthly: int, now: int) -> Budget:
+    """Combine a budget with the searches already counted."""
+    return Budget(
+        monthly=monthly,
+        used_window=history.searches_since(now - WINDOW_DAYS * DAY),
+        used_today=history.searches_since(now - DAY),
+    )
+
+
+def plan_routes(
+    history: FareHistory | None,
+    routes: list[tuple[str, str, float | None]],
+    depart: date,
+    today: date,
+    now: int,
+) -> list[PlannedCheck]:
+    """Rank (origin, destination, recorded low) routes using what the history knows."""
+    candidates = [
+        Candidate(
+            destination,
+            last_checked=history.last_search(origin, destination) if history else None,
+            last_price=history.last_price(origin, destination) if history else None,
+            recorded_low=low,
+        )
+        for origin, destination, low in routes
+    ]
+    return list(plan(candidates, depart, today, now))

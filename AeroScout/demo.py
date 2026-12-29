@@ -23,6 +23,7 @@ DEMO_ORIGIN = "BOM"
 DEMO_CURRENCY = "INR"
 DEMO_TRIP_START = 38  # days from today
 DEMO_TRIP_LENGTH = 7
+DEMO_BUDGET = 250
 DAY = 24 * 60 * 60
 
 logger = setup_logger(__name__)
@@ -83,7 +84,22 @@ def build_demo_history(today: date, now: float | None = None) -> FareHistory:
     delhi = next(route for route in DEMO_ROUTES if route.code == "DEL")
     later = DemoRoute("DEL", delhi.city, 20, 7900, 7350, 7300, 180, 0)
     _seed_series(history, later, depart + timedelta(28), back + timedelta(28), now, " later")
+
+    history.save_routes(
+        DEMO_ORIGIN, [(route.code, route.city, route.sheet_lowest) for route in DEMO_ROUTES]
+    )
+    _seed_searches(history, now)
     return history
+
+
+def _seed_searches(history: FareHistory, now: int) -> None:
+    """Invent a search count: one route after another, with a fallback where needed."""
+    for day in range(30, 0, -1):
+        for position, route in enumerate(DEMO_ROUTES):
+            if day > route.days:
+                continue
+            for _ in range(2 if route.stops else 1):
+                history.count_search(DEMO_ORIGIN, route.code, at=now - day * DAY + position * 2 * 3600)
 
 
 def _seed_series(

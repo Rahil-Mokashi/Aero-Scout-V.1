@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from .insights import PriceInsights, Verdict, judge
 
@@ -69,6 +69,26 @@ CREATE TABLE alerts (
 );
 CREATE INDEX alerts_by_series ON alerts (series_id, sent_at);
 CREATE INDEX alerts_waiting ON alerts (sheet_row) WHERE sheet_updated = 0;
+
+-- Every search that was attempted, for the monthly budget.
+CREATE TABLE searches (
+    id           INTEGER PRIMARY KEY,
+    origin       TEXT NOT NULL,
+    destination  TEXT NOT NULL,
+    at           INTEGER NOT NULL
+);
+CREATE INDEX searches_by_time ON searches (at);
+CREATE INDEX searches_by_route ON searches (origin, destination, at);
+
+-- The routes seen in the sheet at the last check, for the plan and dashboard.
+CREATE TABLE routes (
+    origin       TEXT NOT NULL,
+    destination  TEXT NOT NULL,
+    city         TEXT NOT NULL DEFAULT '',
+    recorded_low REAL,
+    active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    PRIMARY KEY (origin, destination)
+) WITHOUT ROWID;
 """
 
 
@@ -103,6 +123,16 @@ class SentAlert:
     at: int
     price: float
     reason: str
+
+
+@dataclass(frozen=True)
+class Route:
+    """A route from the sheet, with what the history knows about it."""
+
+    origin: str
+    destination: str
+    city: str
+    recorded_low: float | None
 
 
 class FareHistory:
@@ -194,7 +224,60 @@ class FareHistory:
                 (str(sheet_row), sheet_lowest),
             )
 
+    def count_search(self, origin: str, destination: str, at: int | None = None) -> int:
+        """Count a search before it is made, so a crash cannot hide one."""
+        with self._write() as db:
+            cursor = db.execute(
+                "INSERT INTO searches (origin, destination, at) VALUES (?, ?, ?)",
+                (origin, destination, _now(at)),
+            )
+        return int(cursor.lastrowid)
+
+    def uncount_search(self, search_id: int) -> None:
+        """Take back a search that was answered from the local cache."""
+        with self._write() as db:
+            db.execute("DELETE FROM searches WHERE id = ?", (search_id,))
+
+    def save_routes(self, origin: str, routes: Iterable[tuple[str, str, float | None]]) -> None:
+        """Remember the sheet's current routes as (destination, city, lowest price)."""
+        with self._write() as db:
+            db.execute("UPDATE routes SET active = 0")
+            db.executemany(
+                "INSERT INTO routes (origin, destination, city, recorded_low) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (origin, destination) DO UPDATE SET"
+                " city = excluded.city, recorded_low = excluded.recorded_low, active = 1",
+                [(origin, destination, city, low) for destination, city, low in routes],
+            )
+
     # Reading
+
+    def searches_since(self, at: int) -> int:
+        """Count searches made after a moment."""
+        return self._one("SELECT COUNT(*) AS n FROM searches WHERE at > ?", (at,))["n"]
+
+    def last_search(self, origin: str, destination: str) -> int | None:
+        row = self._one(
+            "SELECT MAX(at) AS at FROM searches WHERE origin = ? AND destination = ?",
+            (origin, destination),
+        )
+        return row["at"]
+
+    def last_price(self, origin: str, destination: str) -> float | None:
+        """Return the newest fare seen on a route, whatever the travel dates."""
+        row = self._one(
+            "SELECT o.price FROM observations o JOIN series s ON s.id = o.series_id"
+            " WHERE s.origin = ? AND s.destination = ? ORDER BY o.observed_at DESC, o.id DESC LIMIT 1",
+            (origin, destination),
+        )
+        return row["price"] if row else None
+
+    def routes(self) -> list[Route]:
+        """Return the routes that were in the sheet at the last check."""
+        rows = self._all(
+            "SELECT origin, destination, city, recorded_low FROM routes WHERE active = 1"
+            " ORDER BY origin, destination"
+        )
+        return [Route(**row) for row in rows]
 
     def unsaved_low(
         self, origin: str, destination: str, sheet_row: int | str, sheet_lowest: float

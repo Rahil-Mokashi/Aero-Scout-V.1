@@ -20,6 +20,7 @@ from .app import DEFAULT_CHECK_INTERVAL_SECONDS, AeroScoutApp
 from .config import ConfigError, load_environment, read_int_setting
 from .data_manager import DataManagerError
 from .demo import (
+    DEMO_BUDGET,
     DEMO_ORIGIN,
     DemoFlightSearch,
     DemoNotifier,
@@ -40,11 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     """Run Aero Scout and return the exit code."""
     args = cli.parse_args(argv)
     load_environment()
-    command = args.command or "check"
+    command = args.command or ("plan" if args.plan else "check")
 
     try:
         if command == "history":
             return _show_history(args)
+        if command == "plan":
+            return _show_plan(args)
         return _check(args)
     except (ValueError, HistoryError) as exc:
         return _fail(args, command, cli.EXIT_BAD_CONFIG, f"Configuration problem: {exc}")
@@ -78,6 +81,14 @@ def _check(args) -> int:
     return exit_code
 
 
+def _show_plan(args) -> int:
+    interval_seconds = read_int_setting("CHECK_INTERVAL_SECONDS", DEFAULT_CHECK_INTERVAL_SECONDS)
+    app = _demo_app(monthly_budget=DEMO_BUDGET) if args.demo else _real_app()
+    payload = cli.envelope("plan", args.demo, cli.EXIT_OK, **cli.plan_payload(app, interval_seconds))
+    (cli.print_json if args.json else cli.print_plan)(payload)
+    return cli.EXIT_OK
+
+
 def _real_app() -> AeroScoutApp:
     try:
         return AeroScoutApp()
@@ -86,7 +97,7 @@ def _real_app() -> AeroScoutApp:
         raise ConfigError(str(exc)) from None
 
 
-def _demo_app() -> AeroScoutApp:
+def _demo_app(**options) -> AeroScoutApp:
     today = date.today()
     return AeroScoutApp(
         DemoSheet(),
@@ -95,6 +106,7 @@ def _demo_app() -> AeroScoutApp:
         history=build_demo_history(today),
         origin_airport=DEMO_ORIGIN,
         travel_dates=demo_dates(today),
+        **options,
     )
 
 

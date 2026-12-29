@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Protocol
 
 import requests
 import requests_cache
@@ -18,6 +18,14 @@ logger = setup_logger(__name__)
 
 class FlightSearchError(RuntimeError):
     """Raised when flight search configuration or API communication fails."""
+
+
+class SearchCounter(Protocol):
+    """Told about every search, so the monthly budget can be kept."""
+
+    def begin(self, origin: str, destination: str) -> Any: ...
+
+    def cancel(self, token: Any) -> None: ...
 
 
 class FlightSearch:
@@ -41,6 +49,7 @@ class FlightSearch:
         register_secret(self.api_key)
 
         self.timeout = timeout
+        self.counter: SearchCounter | None = None
         self.session = session or requests_cache.CachedSession(
             cache_name=cache_name,
             expire_after=cache_expire_seconds,
@@ -106,6 +115,8 @@ class FlightSearch:
             # SerpAPI: 1 means nonstop only. Leaving `stops` out means any number.
             params["stops"] = "1"
 
+        # Counted before the request: a search that fails may still be billed.
+        token = self.counter.begin(origin, destination) if self.counter else None
         try:
             response = self.session.get(self.SEARCH_URL, params=params, timeout=self.timeout)
             response.raise_for_status()
@@ -114,6 +125,10 @@ class FlightSearch:
             raise FlightSearchError(
                 f"SerpAPI flight search failed for {origin} to {destination}: {redact(exc)}"
             ) from None  # the cause holds the request URL, which contains the key
+
+        from_cache = bool(getattr(response, "from_cache", False))
+        if self.counter and from_cache:
+            self.counter.cancel(token)
 
         try:
             data = response.json()
@@ -132,7 +147,7 @@ class FlightSearch:
         data["search_metadata"] = {
             **data.get("search_metadata", {}),
             "direct_only": direct_only,
-            "from_cache": bool(getattr(response, "from_cache", False)),
+            "from_cache": from_cache,
             "origin": origin,
             "destination": destination,
             "from_date": from_date,

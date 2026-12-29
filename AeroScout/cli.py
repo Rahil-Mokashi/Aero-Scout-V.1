@@ -16,6 +16,7 @@ from .demo import DEMO_LABEL
 from .flight_data import format_money
 from .history import FareHistory, Series
 from .insights import Verdict
+from .planner import Budget, monthly_searches
 
 
 SCHEMA_VERSION = "1.0"
@@ -55,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[shared],
     )
     parser.add_argument("--once", action="store_true", help="check every route once, then stop")
+    parser.add_argument(
+        "--plan", action="store_true", help="show which routes would be checked next, without searching"
+    )
 
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     history = commands.add_parser("history", parents=[shared], help="show stored fares for a route")
@@ -125,6 +129,34 @@ def _route_payload(route: RouteResult) -> dict[str, Any]:
         "stops": flight.stops if flight else None,
         "previous_lowest": route.stored_lowest,
         "verdict": verdict_payload(route.verdict),
+    }
+
+
+def plan_payload(app: Any, interval_seconds: int) -> dict[str, Any]:
+    checks = app.plan_checks()
+    budget = app.budget()
+    fewest, most = monthly_searches(len(checks), interval_seconds)
+    if budget:
+        fewest, most = min(fewest, budget.monthly), min(most, budget.monthly)
+    return {
+        "budget": budget_payload(budget),
+        "projected_30_day_searches": {"fewest": fewest, "most": most},
+        "routes": [
+            {"position": number, "destination": check.destination, "score": check.score, "reason": check.reason}
+            for number, check in enumerate(checks, start=1)
+        ],
+    }
+
+
+def budget_payload(budget: Budget | None) -> dict[str, Any] | None:
+    if budget is None:
+        return None
+    return {
+        "monthly": budget.monthly,
+        "used_last_31_days": budget.used_window,
+        "daily": budget.daily,
+        "used_last_24_hours": budget.used_today,
+        "available_now": budget.available,
     }
 
 
@@ -218,6 +250,25 @@ def print_check(payload: dict[str, Any]) -> None:
             )
         )
     _print_table(("TO", "FARE", "LOWEST BEFORE", "VERDICT", "RESULT"), rows)
+
+
+def print_plan(payload: dict[str, Any]) -> None:
+    _print_label(payload)
+    budget, projected = payload["budget"], payload["projected_30_day_searches"]
+    if budget:
+        print(
+            f"Budget: {budget['used_last_31_days']} of {budget['monthly']} searches used in the last 31 days, "
+            f"{budget['used_last_24_hours']} of {budget['daily']} in the last 24 hours."
+        )
+    else:
+        print("Budget: none set, so every route is checked in every cycle.")
+    print(f"A 30-day loop would use {projected['fewest']} to {projected['most']} searches.")
+    print("This is a local count, not SerpAPI's own.\n")
+    rows = [
+        (str(route["position"]), route["destination"], f"{route['score']:.2f}", route["reason"])
+        for route in payload["routes"]
+    ]
+    _print_table(("#", "TO", "SCORE", "WHY"), rows)
 
 
 def print_history(payload: dict[str, Any]) -> None:
