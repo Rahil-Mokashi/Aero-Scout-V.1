@@ -101,3 +101,31 @@ def test_formatter_cleans_the_traceback_cached_on_the_record():
     assert "abcdef123456" not in text
     assert "abcdef123456" not in record.exc_text
     assert "&x=1" in text
+
+
+def test_emails_and_phone_numbers_are_masked():
+    text = redact("Alert failed for priya.sharma@example.com, whatsapp:+919812345678")
+    assert text == "Alert failed for p***@example.com, whatsapp:+*****78"
+
+
+def test_network_error_in_twilio_is_a_notification_error(monkeypatch, tmp_path):
+    from AeroScout.notification_manager import NotificationError, NotificationManager
+    from fakes import flight_response
+    from AeroScout.flight_data import find_cheapest_flight
+
+    path = tmp_path / "twilio.log"
+    monkeypatch.setenv("LOG_FILE", str(path))
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "+10000000000")
+    monkeypatch.setenv("NOTIFICATION_PHONE_TO", "+919812345678")
+    monkeypatch.setattr("AeroScout.notification_manager.logger", setup_logger(f"twilio-{tmp_path.name}"))
+
+    class Client:
+        class messages:  # noqa: N801 - mirrors the Twilio client
+            @staticmethod
+            def create(**kwargs):
+                raise requests.ConnectionError("network unreachable")
+
+    flight = find_cheapest_flight(flight_response("BOM", "DXB", "2030-01-01", "2030-01-08", 100))
+    with pytest.raises(NotificationError):
+        NotificationManager(twilio_client=Client()).send_whatsapp(flight)
+    assert "919812345678" not in path.read_text(encoding="utf-8")

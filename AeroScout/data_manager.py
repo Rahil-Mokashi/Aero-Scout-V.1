@@ -11,14 +11,9 @@ from typing import Any
 
 import requests
 
-try:
-    from .config import load_environment
-    from .logger import setup_logger
-    from .redact import redact, register_secret
-except ImportError:
-    from config import load_environment
-    from logger import setup_logger
-    from redact import redact, register_secret
+from .config import load_environment
+from .logger import setup_logger
+from .redact import redact, register_secret
 
 
 logger = setup_logger(__name__)

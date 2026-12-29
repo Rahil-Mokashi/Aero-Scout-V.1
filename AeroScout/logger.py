@@ -7,12 +7,8 @@ import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-try:
-    from .config import load_environment
-    from .redact import redact
-except ImportError:
-    from config import load_environment
-    from redact import redact
+from .config import load_environment
+from .redact import redact
 
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"

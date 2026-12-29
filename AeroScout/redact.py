@@ -1,4 +1,4 @@
-"""Remove secrets from any text that leaves the process.
+"""Remove secrets and personal data from any text that leaves the process.
 
 SerpAPI takes its key as a URL parameter, and `requests` puts the full URL in
 its error messages. Anything that logs or re-raises those messages would leak
@@ -26,6 +26,7 @@ SECRET_ENV_NAMES = (
     "TWILIO_AUTH_TOKEN",
     "SMTP_PASSWORD",
     "RESEND_API_KEY",
+    "NOTIFICATION_PHONE_TO",
 )
 # Very short values ("abc") would blank out ordinary words in every message.
 MIN_SECRET_LENGTH = 6
@@ -35,6 +36,8 @@ _QUERY_SECRET = re.compile(
     re.IGNORECASE,
 )
 _AUTH_HEADER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
+_EMAIL = re.compile(r"\b([A-Za-z0-9])[A-Za-z0-9._%+-]*@(?=[A-Za-z0-9-]+\.)")
+_PHONE = re.compile(r"\+\d{5,13}(\d{2})\b")
 
 _registered_secrets: set[str] = set()
 
@@ -46,12 +49,14 @@ def register_secret(value: str | None) -> None:
 
 
 def redact(text: object) -> str:
-    """Return text with known secret values and secret-looking fields removed."""
+    """Return text without known secrets, and with emails and phone numbers masked."""
     result = str(text)
     for secret in _secret_forms():
         result = result.replace(secret, REDACTED)
     result = _QUERY_SECRET.sub(rf"\g<1>{REDACTED}", result)
-    return _AUTH_HEADER.sub(rf"\g<1> {REDACTED}", result)
+    result = _AUTH_HEADER.sub(rf"\g<1> {REDACTED}", result)
+    result = _EMAIL.sub(r"\g<1>***@", result)
+    return _PHONE.sub(r"+*****\g<1>", result)
 
 
 def _secret_forms() -> list[str]:

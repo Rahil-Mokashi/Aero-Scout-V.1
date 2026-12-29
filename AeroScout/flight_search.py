@@ -8,14 +8,9 @@ from typing import Any
 import requests
 import requests_cache
 
-try:
-    from .config import load_environment
-    from .logger import setup_logger
-    from .redact import redact, register_secret
-except ImportError:
-    from config import load_environment
-    from logger import setup_logger
-    from redact import redact, register_secret
+from .config import load_environment
+from .logger import setup_logger
+from .redact import redact, register_secret
 
 
 logger = setup_logger(__name__)
@@ -108,7 +103,8 @@ class FlightSearch:
         }
 
         if direct_only:
-            params["max_stops"] = "0"
+            # SerpAPI: 1 means nonstop only. Leaving `stops` out means any number.
+            params["stops"] = "1"
 
         try:
             response = self.session.get(self.SEARCH_URL, params=params, timeout=self.timeout)
@@ -129,7 +125,7 @@ class FlightSearch:
             logger.error("SerpAPI returned unexpected response type: %s", type(data).__name__)
             raise FlightSearchError("SerpAPI returned an unexpected response.")
 
-        if "error" in data:
+        if "error" in data and not self._is_empty_result(data):
             logger.error("SerpAPI error for %s to %s: %s", origin, destination, data["error"])
             raise FlightSearchError(f"SerpAPI error: {redact(data['error'])}")
 
@@ -148,6 +144,17 @@ class FlightSearch:
             destination,
         )
         return data
+
+    @staticmethod
+    def _is_empty_result(data: dict[str, Any]) -> bool:
+        """Tell "nothing found" from a real failure.
+
+        SerpAPI reports both in `error`. A search that merely found nothing has
+        the status "Success", and must not block the search with stops.
+        """
+        metadata = data.get("search_metadata")
+        status = metadata.get("status") if isinstance(metadata, dict) else None
+        return status == "Success" or "returned any results" in str(data["error"])
 
     @staticmethod
     def _has_flights(data: dict[str, Any]) -> bool:

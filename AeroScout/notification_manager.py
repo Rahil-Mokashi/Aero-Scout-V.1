@@ -8,17 +8,12 @@ from email.message import EmailMessage
 from typing import Iterable, Protocol
 
 import requests
-from twilio.base.exceptions import TwilioRestException
+from twilio.base.exceptions import TwilioException
 from twilio.rest import Client
 
-try:
-    from .config import load_environment
-    from .logger import setup_logger
-    from .redact import redact
-except ImportError:
-    from config import load_environment
-    from logger import setup_logger
-    from redact import redact
+from .config import load_environment
+from .logger import setup_logger
+from .redact import redact
 
 
 logger = setup_logger(__name__)
@@ -64,6 +59,23 @@ class NotificationManager:
 
         self._twilio_client = twilio_client
         self._smtp_factory = smtp_factory
+
+    # A channel counts as configured once its main setting is present, even if the
+    # rest is incomplete, so that a half-finished setup shows up as a failure.
+    @property
+    def email_configured(self) -> bool:
+        """Return whether the user has set up an email provider."""
+        return bool(self.resend_api_key or self.smtp_host)
+
+    @property
+    def whatsapp_configured(self) -> bool:
+        """Return whether the user has set up WhatsApp alerts."""
+        return bool(self.twilio_whatsapp_from)
+
+    @property
+    def sms_configured(self) -> bool:
+        """Return whether the user has set up SMS alerts."""
+        return bool(self.twilio_sms_from)
 
     def send_whatsapp(self, flight: FlightAlert, to_number: str | None = None) -> str:
         """Send a low-price alert through Twilio WhatsApp."""
@@ -172,11 +184,10 @@ class NotificationManager:
         )
 
     def _send_twilio_message(self, body: str, from_number: str, to_number: str) -> str:
-        client = self._get_twilio_client()
-
         try:
+            client = self._get_twilio_client()
             message = client.messages.create(body=body, from_=from_number, to=to_number)
-        except TwilioRestException as exc:
+        except (TwilioException, requests.RequestException, OSError) as exc:
             logger.exception("Twilio notification failed for recipient %s.", to_number)
             raise NotificationError(f"Twilio notification failed: {redact(exc)}") from None
 
