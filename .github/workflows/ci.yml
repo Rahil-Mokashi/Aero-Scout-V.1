@@ -14,6 +14,23 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: AeroScout/requirements*.txt
+      - run: pip install -r AeroScout/requirements-dashboard.txt pytest httpx2
+      - run: python -m pytest -q AeroScout/tests
+
+  command-line-only:
+    # The command line must keep working without the dashboard packages or any keys.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
           cache-dependency-path: AeroScout/requirements.txt
-      - run: pip install -r AeroScout/requirements.txt pytest
+      - run: pip install -r AeroScout/requirements.txt
+      - run: python AeroScout/main.py --help
+      - run: |
+          set -o pipefail
+          python AeroScout/main.py --demo --once --json | python -m json.tool
       - run: python -m pytest -q AeroScout/tests

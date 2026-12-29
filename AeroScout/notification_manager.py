@@ -8,15 +8,13 @@ from email.message import EmailMessage
 from typing import Iterable, Protocol
 
 import requests
-from twilio.base.exceptions import TwilioRestException
+from twilio.base.exceptions import TwilioException
 from twilio.rest import Client
 
-try:
-    from .config import load_environment
-    from .logger import setup_logger
-except ImportError:
-    from config import load_environment
-    from logger import setup_logger
+from .config import load_environment
+from .flight_data import format_money
+from .logger import setup_logger
+from .redact import redact
 
 
 logger = setup_logger(__name__)
@@ -62,6 +60,23 @@ class NotificationManager:
 
         self._twilio_client = twilio_client
         self._smtp_factory = smtp_factory
+
+    # A channel counts as configured once its main setting is present, even if the
+    # rest is incomplete, so that a half-finished setup shows up as a failure.
+    @property
+    def email_configured(self) -> bool:
+        """Return whether the user has set up an email provider."""
+        return bool(self.resend_api_key or self.smtp_host)
+
+    @property
+    def whatsapp_configured(self) -> bool:
+        """Return whether the user has set up WhatsApp alerts."""
+        return bool(self.twilio_whatsapp_from)
+
+    @property
+    def sms_configured(self) -> bool:
+        """Return whether the user has set up SMS alerts."""
+        return bool(self.twilio_sms_from)
 
     def send_whatsapp(self, flight: FlightAlert, to_number: str | None = None) -> str:
         """Send a low-price alert through Twilio WhatsApp."""
@@ -117,7 +132,7 @@ class NotificationManager:
                 smtp.send_message(message)
         except (OSError, smtplib.SMTPException) as exc:
             logger.exception("Email notification failed for %s recipients.", len(recipient_list))
-            raise NotificationError(f"Email notification failed: {exc}") from exc
+            raise NotificationError(f"Email notification failed: {redact(exc)}") from None
 
         logger.info("Sent email notification to %s recipients.", len(recipient_list))
 
@@ -153,30 +168,32 @@ class NotificationManager:
                 len(recipients),
                 response_body,
             )
-            raise NotificationError(f"Resend email notification failed: {exc}{response_body}") from exc
+            raise NotificationError(f"Resend email notification failed: {redact(exc)}{redact(response_body)}") from None
 
         logger.info("Sent Resend email notification to %s recipients.", len(recipients))
 
     @staticmethod
     def format_low_price_alert(flight: FlightAlert) -> str:
         """Create the standard low-price alert message."""
-        return (
+        price = format_money(flight.price, getattr(flight, "currency", "USD"))
+        message = (
             "LOW PRICE ALERT\n\n"
-            f"Price: ${flight.price:,.2f}\n"
+            f"Price: {price}\n"
             f"Origin: {flight.origin}\n"
             f"Destination: {flight.destination}\n"
             f"Departure: {flight.departure_date}\n"
             f"Stops: {flight.stops}"
         )
+        notes = getattr(flight, "notes", ())
+        return "\n".join([message, "", *notes]) if notes else message
 
     def _send_twilio_message(self, body: str, from_number: str, to_number: str) -> str:
-        client = self._get_twilio_client()
-
         try:
+            client = self._get_twilio_client()
             message = client.messages.create(body=body, from_=from_number, to=to_number)
-        except TwilioRestException as exc:
+        except (TwilioException, requests.RequestException, OSError) as exc:
             logger.exception("Twilio notification failed for recipient %s.", to_number)
-            raise NotificationError(f"Twilio notification failed: {exc}") from exc
+            raise NotificationError(f"Twilio notification failed: {redact(exc)}") from None
 
         logger.info("Sent Twilio notification to %s.", to_number)
         return str(message.sid)

@@ -1,6 +1,6 @@
 # Aero Scout
 
-Aero Scout is a Python automation project that monitors flight prices for predefined destinations stored in Google Sheets. It checks prices through SerpAPI Google Flights, compares new prices against the stored lowest price, updates the sheet when a better fare appears, and notifies customers through WhatsApp, SMS, and email.
+Aero Scout is a Python automation project that monitors flight prices for predefined destinations stored in Google Sheets. It checks prices through SerpAPI Google Flights, compares new prices against the stored lowest price, notifies customers through WhatsApp, SMS, and email when a better fare appears, and then updates the sheet.
 
 ## Overview
 
@@ -10,31 +10,41 @@ The project is designed as a small production-style automation service:
 - Sheety exposes the Google Sheet as a REST API.
 - SerpAPI Google Flights provides flight price data.
 - Twilio sends WhatsApp and SMS alerts.
-- SMTP sends email alerts.
+- SMTP or Resend sends email alerts.
+- A local SQLite file keeps the fare history, sent alerts and search count.
+- An optional dashboard shows that history in a browser.
 - Requests Cache reduces repeated flight API calls.
-- Pytest covers the parser, notification system, and Sheety integration boundary.
+- Pytest covers every module with stand-ins for the outside services.
 
 ## Architecture
 
 ```text
 Google Form -> Google Sheet users tab
-Google Sheet prices tab -> Sheety API -> DataManager
-DataManager -> Scheduler -> FlightSearch -> SerpAPI Google Flights
-FlightSearch response -> FlightData parser -> Scheduler
-Scheduler -> DataManager price update
-Scheduler -> NotificationManager -> WhatsApp, SMS, Email
+Google Sheet prices tab -> Sheety API -> DataManager -> AeroScoutApp
+
+AeroScoutApp -> planner (only with a budget) -> FlightSearch -> SerpAPI
+SerpAPI reply -> FlightData parser + price insights -> FareHistory (SQLite)
+Alert rules -> NotificationManager -> WhatsApp, SMS, email
+            -> then DataManager updates the sheet
+
+FareHistory -> history and replay commands, dashboard (read-only)
 ```
 
 Core flow:
 
-1. Load destinations from the `prices` tab.
-2. Load customer emails from the `users` tab.
-3. Search direct flights first for each destination.
-4. Retry with stopover flights if no direct result exists.
-5. Parse and select the cheapest valid flight.
-6. Compare the new price to the stored `lowestPrice`.
-7. Update Google Sheets and send alerts only when the new price is cheaper.
-8. Repeat every hour by default.
+1. Load destinations from the `prices` tab and customer emails from the `users` tab.
+2. Search nonstop flights for each destination, then any number of stops if there are none.
+3. Pick the cheapest valid flight and store it in the local history.
+4. If it beats `lowestPrice`, or crosses an optional `targetPrice`, send the alerts.
+5. Update the sheet only after an alert went out, or if no channel is set up. If every channel fails, the sheet stays as it was and the next check tries again.
+6. Repeat every hour by default. A route that fails is logged and does not stop the others.
+
+Design choices:
+
+- **One series per exact trip.** Fares are compared only when origin, destination, both dates, currency and stop filter match. With rolling dates, each day therefore starts a new series.
+- **Plain `sqlite3`.** A few local tables do not need an ORM or a server.
+- **A priority queue for the budget** (`planner.py`). Points for waiting keep growing while the others are capped, so no route is left out.
+- **One rule function** (`replay.py`) for live alerts and Alert Replay, so they cannot drift apart.
 
 ## Tech Stack
 
@@ -45,7 +55,9 @@ Core flow:
 - SerpAPI Google Flights
 - Twilio WhatsApp
 - Twilio SMS
-- SMTP Email
+- SMTP or Resend email
+- SQLite
+- FastAPI, HTML, CSS and JavaScript (optional dashboard)
 - Requests
 - Requests Cache
 - python-dotenv
@@ -61,24 +73,35 @@ git clone https://github.com/Rahil-Mokashi/Aero-Scout-V.1.git
 cd Aero-Scout-V.1
 ```
 
-Create and activate a virtual environment:
+On macOS or Linux:
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r AeroScout/requirements.txt
+```
+
+On Windows:
+
+```bat
 py -m venv .venv
 .venv\Scripts\activate
+python -m pip install -r AeroScout\requirements.txt
 ```
 
-Install dependencies:
-
-```bash
-py -m pip install -r AeroScout\requirements.txt
-```
+For the dashboard, install `requirements-dashboard.txt` instead. It includes the base packages.
 
 ## Environment Setup
 
-Create a local `.env` file from the example:
+Create a local `.env` file from the example. On macOS or Linux:
 
 ```bash
+cp AeroScout/.env.example AeroScout/.env
+```
+
+On Windows:
+
+```bat
 copy AeroScout\.env.example AeroScout\.env
 ```
 
@@ -103,6 +126,8 @@ SMTP_PORT=587
 SMTP_USERNAME=
 SMTP_PASSWORD=
 EMAIL_FROM=
+RESEND_API_KEY=
+RESEND_API_URL=https://api.resend.com/emails
 
 ORIGIN_AIRPORT=
 FROM_DATE=
@@ -111,6 +136,8 @@ FROM_DAYS_AHEAD=1
 RETURN_DAYS_AHEAD=8
 CHECK_INTERVAL_SECONDS=3600
 RUN_ONCE=false
+MONTHLY_SEARCH_BUDGET=
+HISTORY_DB=aero_scout_history.sqlite
 
 LOG_LEVEL=INFO
 LOG_FILE=logs/aero_scout.log
@@ -124,7 +151,30 @@ Notes:
 - `ORIGIN_AIRPORT` is required, for example `JFK`, `LHR`, or `BOM`.
 - Use `FROM_DATE` and `RETURN_DATE` for fixed dates.
 - If dates are empty, Aero Scout uses `FROM_DAYS_AHEAD` and `RETURN_DAYS_AHEAD`.
-- Set `RUN_ONCE=true` for local testing.
+- A fixed date in the past, or a return before the departure, is refused.
+- Set `RUN_ONCE=true` for local testing, or use the `--once` option.
+- `HISTORY_DB` is relative to the folder you start from. Start the checks and the dashboard from the same folder, or give a full path.
+- With `RESEND_API_KEY` set, email goes through Resend instead of SMTP.
+
+### Search budget
+
+SerpAPI's free plan had 250 searches a month when this was written (December 2026). Checking every hour uses more than most people expect:
+
+| Routes, checked hourly | Searches in 30 days |
+|---|---|
+| 1 | 720 to 1,440 |
+| 8 | 5,760 to 11,520 |
+
+The higher number applies when no nonstop flight exists, because that route needs a second search. Identical searches within 15 minutes are answered from a local cache.
+
+Set `MONTHLY_SEARCH_BUDGET=250` to stay within a limit:
+
+- Aero Scout never starts a check that could pass the limit over any 31 days, and it spreads searches over the days.
+- Each cycle picks routes by how long they have waited, how soon the trip is, and how close the fare is to its lowest.
+- `python AeroScout/main.py --plan` shows the order and the reasons without searching.
+- It is a local count from this history file. Searches made elsewhere with the same key are not in it.
+
+With the setting empty, every route is checked in every cycle.
 
 ## Google Sheet Setup
 
@@ -143,7 +193,11 @@ Recommended columns:
 city
 iataCode
 lowestPrice
+targetPrice   (optional)
 ```
+
+- Leave `lowestPrice` empty on a new row. The first check stores its fare as the starting price without an alert, and later checks alert below it.
+- `targetPrice` sends one alert when the fare reaches it, and another only after the fare has gone back above it. Use the same currency as the fares, which is USD.
 
 The `users` tab stores customer registrations from Google Forms.
 
@@ -157,26 +211,24 @@ Email
 
 See `GOOGLE_FORM_SETUP.md` for the detailed setup guide.
 
-## Demo
+## Running
 
-Run one price-check cycle:
-
-```bash
-set RUN_ONCE=true
-py AeroScout\main.py
-```
-
-Run continuously with the configured interval:
+The commands below are the same on every system once the virtual environment is active.
 
 ```bash
-py AeroScout\main.py
+python AeroScout/main.py                  # check on a loop, as set in .env
+python AeroScout/main.py --once           # check once and print a summary
+python AeroScout/main.py --plan           # show the order of the next checks, without searching
+python AeroScout/main.py history BOM-DXB  # show stored fares
+python AeroScout/main.py replay BOM-DXB --target 210
+python -m AeroScout.dashboard             # open the stored fares in a browser
 ```
 
-Run tests:
+Add `--demo` to any of them to use made-up fares without keys, and `--json` to the `main.py` commands for output a program can read. `python -m AeroScout.main` works too. All options, JSON fields and exit codes are in [docs/cli.md](../docs/cli.md).
 
-```bash
-py -m pytest AeroScout\tests
-```
+### Dashboard
+
+The dashboard reads the history file and nothing else. It cannot search, send alerts or change the sheet. It answers only on `127.0.0.1`, refuses other host names, and loads nothing from the internet.
 
 Example alert:
 
@@ -188,42 +240,42 @@ Origin: JFK
 Destination: LAX
 Departure: 2026-06-01
 Stops: 0
+
+Why: New low. The lowest before was $240.00.
+Fare check: Low. Below Google's typical range of 220 to 310.
 ```
 
 ## Folder Structure
 
 ```text
 AeroScout/
-  __init__.py
-  main.py
-  data_manager.py
-  flight_search.py
-  flight_data.py
-  notification_manager.py
-  logger.py
-  requirements.txt
-  .env.example
-  .gitignore
-  GOOGLE_FORM_SETUP.md
-  README.md
+  main.py                  entry point
+  cli.py                   options, text and JSON output
+  app.py                   the price-check cycle
+  data_manager.py          Sheety
+  flight_search.py         SerpAPI
+  flight_data.py           reply parser
+  insights.py              low, typical or high
+  history.py               SQLite storage
+  planner.py               search budget
+  replay.py                alert rules and Alert Replay
+  notification_manager.py  WhatsApp, SMS, email
+  redact.py                keeps secrets out of logs
+  demo.py                  made-up data
+  config.py, logger.py
+  dashboard/               local API and page
   tests/
-    test_data_manager.py
-    test_flight_data.py
-    test_notification_manager.py
 ```
 
 ## Testing
 
-The test suite uses fakes for external services, so tests do not call real Google Sheets, SerpAPI, Twilio, or SMTP.
+```bash
+python -m pytest
+```
 
-Covered areas:
+There are 188 tests. Without the dashboard packages, 162 run and the dashboard file is skipped. The dashboard tests also need the `httpx2` package.
 
-- Cheapest-flight parsing
-- Broken flight data handling
-- Sheety request and update behavior
-- Google Form email field parsing
-- WhatsApp/SMS message dispatch through a fake Twilio client
-- SMTP email dispatch through a fake SMTP client
+The tests block network connections and never read a real `.env`, so they do not call Google Sheets, SerpAPI, Twilio or an email server. This also means they do not prove that the live services accept every request.
 
 ## Logging
 
@@ -234,6 +286,10 @@ Default file:
 ```text
 logs/aero_scout.log
 ```
+
+API keys, tokens and the Sheety address are removed from log text and tracebacks. Email addresses and phone numbers are masked.
+
+If you ran a version from before this change and shared a log file, replace your SerpAPI key: a failed search used to write it to the log.
 
 Tracked events include:
 
@@ -248,9 +304,8 @@ Tracked events include:
 ## Future Improvements
 
 - Add a hosted deployment target such as Render, Railway, or a VPS.
-- Add GitHub Actions for automated tests.
 - Add richer alert templates with booking links.
 - Add per-user destination preferences.
-- Add retry/backoff policies for transient API failures.
+- Add short retries for brief API failures. For now, a failed route waits for the next cycle.
 - Add structured JSON logging for production observability.
 - Add currency and locale configuration per user.

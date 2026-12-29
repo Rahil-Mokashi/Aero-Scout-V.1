@@ -2,39 +2,56 @@
 
 [![CI](https://github.com/Rahil-Mokashi/Aero-Scout-V.1/actions/workflows/ci.yml/badge.svg)](https://github.com/Rahil-Mokashi/Aero-Scout-V.1/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Python automation that watches flight prices for destinations stored in a Google Sheet and sends WhatsApp, SMS and email alerts when a cheaper fare appears. Prices come from SerpAPI Google Flights; the sheet is read and updated through Sheety.
+Aero Scout watches flight prices for the destinations in your Google Sheet. When a cheaper fare appears, it sends a WhatsApp, SMS or email alert that says why. It runs on your own computer and keeps its fare history in one local file.
 
-The full documentation (architecture, environment variables, Google Sheet layout, tests) is in [`AeroScout/README.md`](AeroScout/README.md).
+![Departures board with six demo routes, their fares and a low, typical or high verdict](docs/dashboard-board.png)
 
-## Quick start
+*Demo data. Every fare in these screenshots is made up.*
+
+## Try it in a minute, without any keys
+
+macOS or Linux:
 
 ```bash
 git clone https://github.com/Rahil-Mokashi/Aero-Scout-V.1.git
 cd Aero-Scout-V.1
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r AeroScout/requirements-dashboard.txt
+python -m AeroScout.dashboard --demo
+```
+
+Windows:
+
+```bat
+git clone https://github.com/Rahil-Mokashi/Aero-Scout-V.1.git
+cd Aero-Scout-V.1
 py -m venv .venv
 .venv\Scripts\activate
-py -m pip install -r AeroScout\requirements.txt
-copy AeroScout\.env.example AeroScout\.env
+python -m pip install -r AeroScout\requirements-dashboard.txt
+python -m AeroScout.dashboard --demo
 ```
 
-Fill in `AeroScout\.env` (set `RUN_ONCE=true` for a first local run), then follow the run and test steps in [`AeroScout/README.md`](AeroScout/README.md).
+Then open http://127.0.0.1:8765. For the command line alone, install the smaller `AeroScout/requirements.txt` and run `python AeroScout/main.py --demo --once`.
 
-## Screenshots
+## What it does
 
-Aero Scout is a headless scheduler with no UI, so the useful evidence is its test run and the alert it sends.
+- **Checks fares** through SerpAPI Google Flights, nonstop first, then with stops.
+- **Alerts on a new low**, or when a fare reaches an optional target price. If every channel fails, it tries again at the next check.
+- **Explains the fare.** Low, typical or high, always with the reason and the number of checks behind it.
+- **Replays a rule before you rely on it.** Alert Replay shows when a target, a new low or a percentage drop would have alerted you on the fares stored so far.
+- **Stays inside a search budget** if you set one, by checking the routes that need it most.
+- **Works in scripts.** `--json` prints stable output with clear exit codes: see [docs/cli.md](docs/cli.md).
 
-**Test suite** (all 11 tests pass; CI runs the same suite on every push):
+![Trip page with a boarding pass, a fare chart and Alert Replay](docs/dashboard-trip.png)
 
-![pytest run](docs/test-run.png)
+## Use it with your own routes
 
-**Alert message** (produced by `NotificationManager.format_low_price_alert` with sample flight data, sent over WhatsApp, SMS and email):
+You need a SerpAPI key and a Google Sheet shared through Sheety. Alert channels are optional. [AeroScout/README.md](AeroScout/README.md) covers settings, how it works, and tests. [AeroScout/GOOGLE_FORM_SETUP.md](AeroScout/GOOGLE_FORM_SETUP.md) covers the sheet.
 
-```text
-LOW PRICE ALERT
+## Limits
 
-Price: $199.99
-Origin: JFK
-Destination: LAX
-Departure: 2026-06-01
-Stops: 0
-```
+- Fares come from a third party and can be late, incomplete or different at booking.
+- Verdicts and Alert Replay describe past fares. They do not predict future ones.
+- The tests use stand-ins for SerpAPI, Sheety, Twilio and email. The upgrade that added the dashboard was not run against the live services.
+- The search count is kept locally. Your SerpAPI account has the official one.

@@ -7,13 +7,22 @@ import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-try:
-    from .config import load_environment
-except ImportError:
-    from config import load_environment
+from .config import load_environment
+from .redact import redact
 
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
+
+class RedactingFormatter(logging.Formatter):
+    """Formatter that removes secrets from messages and tracebacks."""
+
+    def formatException(self, ei) -> str:  # noqa: N802 - name set by logging
+        # logging caches this text on the record, so clean it before that.
+        return redact(super().formatException(ei))
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 def setup_logger(name: str = "aero_scout") -> logging.Logger:
@@ -31,7 +40,7 @@ def setup_logger(name: str = "aero_scout") -> logging.Logger:
     logger.setLevel(getattr(logging, log_level, logging.INFO))
     logger.propagate = False
 
-    formatter = logging.Formatter(LOG_FORMAT)
+    formatter = RedactingFormatter(LOG_FORMAT)
 
     console_handler = logging.StreamHandler()
     console_handler.setFormatter(formatter)

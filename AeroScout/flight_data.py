@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +17,9 @@ class FlightData:
     departure_date: str
     return_date: str
     stops: int = 0
+    currency: str = "USD"
+    # Extra lines for the alert message, such as why it was sent.
+    notes: tuple[str, ...] = ()
 
     @property
     def is_direct(self) -> bool:
@@ -56,7 +60,7 @@ def _combined_flights(flight_response: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _parse_flight(candidate: dict[str, Any], flight_response: dict[str, Any]) -> FlightData | None:
-    price = _parse_price(candidate.get("price"))
+    price = parse_price(candidate.get("price"))
     segments = candidate.get("flights")
 
     if price is None or not isinstance(segments, list) or not segments:
@@ -84,12 +88,23 @@ def _parse_flight(candidate: dict[str, Any], flight_response: dict[str, Any]) ->
         departure_date=departure_date,
         return_date=return_date,
         stops=_stop_count(candidate, valid_segments),
+        currency=_currency(flight_response),
     )
 
 
-def _parse_price(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and value > 0:
-        return float(value)
+def _currency(flight_response: dict[str, Any]) -> str:
+    parameters = flight_response.get("search_parameters")
+    value = parameters.get("currency") if isinstance(parameters, dict) else None
+    return str(value).strip().upper() if value else "USD"
+
+
+def parse_price(value: Any) -> float | None:
+    """Return a positive, finite price, or None when the value is not one."""
+    if isinstance(value, bool):
+        return None
+
+    if isinstance(value, (int, float)):
+        return float(value) if 0 < value < math.inf else None
 
     if isinstance(value, str):
         normalized = value.replace("$", "").replace(",", "").strip()
@@ -97,7 +112,7 @@ def _parse_price(value: Any) -> float | None:
             price = float(normalized)
         except ValueError:
             return None
-        return price if price > 0 else None
+        return price if 0 < price < math.inf else None
 
     return None
 
@@ -150,3 +165,10 @@ def _stop_count(candidate: dict[str, Any], segments: list[dict[str, Any]]) -> in
         return len(layovers)
 
     return max(len(segments) - 1, 0)
+
+
+def format_money(price: float, currency: str = "USD") -> str:
+    """Format a fare in its own currency. Nothing is converted."""
+    if currency == "USD":
+        return f"${price:,.2f}"
+    return f"{currency} {price:,.2f}"
