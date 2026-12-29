@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlsplit
 
 
 REDACTED = "[redacted]"
@@ -36,8 +36,9 @@ _QUERY_SECRET = re.compile(
     re.IGNORECASE,
 )
 _AUTH_HEADER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
-_EMAIL = re.compile(r"\b([A-Za-z0-9])[A-Za-z0-9._%+-]*@(?=[A-Za-z0-9-]+\.)")
-_PHONE = re.compile(r"\+\d{5,13}(\d{2})\b")
+_EMAIL = re.compile(r"(?<![\w.%+-])([\w.%+-])[\w.%+-]*(@|%40)(?=[\w-]+\.)")
+# International numbers, with or without the usual spaces, dots, dashes and brackets.
+_PHONE = re.compile(r"(?:\+|%2B)\d(?:[ ().-]{0,2}\d){6,14}", re.IGNORECASE)
 
 _registered_secrets: set[str] = set()
 
@@ -55,8 +56,8 @@ def redact(text: object) -> str:
         result = result.replace(secret, REDACTED)
     result = _QUERY_SECRET.sub(rf"\g<1>{REDACTED}", result)
     result = _AUTH_HEADER.sub(rf"\g<1> {REDACTED}", result)
-    result = _EMAIL.sub(r"\g<1>***@", result)
-    return _PHONE.sub(r"+*****\g<1>", result)
+    result = _EMAIL.sub(r"\g<1>***\g<2>", result)
+    return _PHONE.sub(lambda match: "+*****" + re.sub(r"\D", "", match[0])[-2:], result)
 
 
 def _secret_forms() -> list[str]:
@@ -65,6 +66,11 @@ def _secret_forms() -> list[str]:
         value = os.getenv(name, "").strip()
         if len(value) >= MIN_SECRET_LENGTH:
             values.add(value)
+
+    # Connection errors name the host and path separately, so an address such as
+    # SHEETY_BASE_URL must also be recognised by its path alone.
+    paths = {urlsplit(value).path.strip("/") for value in values if "://" in value}
+    values |= {path for path in paths if len(path) >= MIN_SECRET_LENGTH}
 
     forms = {form for value in values for form in (value, quote(value, safe=""), quote_plus(value))}
     # Longest first, so a secret that contains another is removed whole.

@@ -53,6 +53,8 @@ class FlightSearch:
         self.session = session or requests_cache.CachedSession(
             cache_name=cache_name,
             expire_after=cache_expire_seconds,
+            # The key is already left out of cached URLs. Keep it out of cached replies too.
+            filter_fn=lambda response: self.api_key not in response.text,
         )
 
     def check_flights(

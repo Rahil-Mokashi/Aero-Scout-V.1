@@ -259,7 +259,7 @@ class AeroScoutApp:
 
     def _save_routes(self, rows: list[dict[str, Any]]) -> None:
         routes = [
-            (self._destination_code(row), str(row.get("city") or ""), self._stored_lowest_price(row))
+            (self._destination_code(row), redact(row.get("city") or ""), self._stored_lowest_price(row))
             for row in rows
             if self._usable(row)
         ]
@@ -286,7 +286,10 @@ class AeroScoutApp:
         row_id = destination.get("id")
         destination_code = self._destination_code(destination)
         if not self._usable(destination):
-            logger.warning("Skipping incomplete destination row: %s", destination)
+            # Not the whole row: other columns may hold anything, such as contact details.
+            logger.warning(
+                "Skipping incomplete destination row %s (%s).", row_id, destination_code or "no airport code"
+            )
             return RouteResult(destination_code, "skipped", "The sheet row is incomplete or invalid.")
 
         sheet_lowest = self._stored_lowest_price(destination)  # None on a new row
@@ -494,7 +497,8 @@ class AeroScoutApp:
     @staticmethod
     def _destination_code(destination: dict[str, Any]) -> str:
         value = destination.get("iataCode") or destination.get("iata_code")
-        return str(value).strip().upper() if value else ""
+        code = str(value).strip().upper() if value else ""
+        return "" if "@" in code else code  # an email in the wrong column is not a route
 
     @staticmethod
     def _raw_lowest_price(destination: dict[str, Any]) -> Any:

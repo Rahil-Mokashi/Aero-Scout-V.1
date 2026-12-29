@@ -129,3 +129,35 @@ def test_network_error_in_twilio_is_a_notification_error(monkeypatch, tmp_path):
     with pytest.raises(NotificationError):
         NotificationManager(twilio_client=Client()).send_whatsapp(flight)
     assert "919812345678" not in path.read_text(encoding="utf-8")
+
+
+def test_sheety_path_is_hidden_when_the_host_is_reported_separately():
+    # The real text of a requests connection error names the host and path apart.
+    from AeroScout.redact import register_secret
+
+    register_secret("https://api.sheety.co/private-user/flights")
+    text = redact("HTTPSConnectionPool(host='api.sheety.co', port=443): url: /private-user/flights/prices")
+    assert "private-user" not in text
+    assert text.endswith("/prices")
+
+
+@pytest.mark.parametrize(
+    "contact",
+    ["_ravi.k@example.com", "ravi.k%40example.com", "rávi.k@example.com",
+     "+91 98123 45678", "+91-98123-45678", "+1 (415) 555-0123", "%2B919812345678"],
+)
+def test_less_common_contact_formats_are_masked(contact):
+    text = redact(f"Rejected {contact} today")
+    assert "vi.k" not in text and "98123" not in text and "555" not in text
+    assert text.startswith("Rejected ") and text.endswith(" today")
+
+
+def test_a_reply_containing_the_key_is_not_cached(tmp_path):
+    from AeroScout.flight_search import FlightSearch
+
+    search = FlightSearch(api_key=FAKE_KEY, cache_name=str(tmp_path / "cache"))
+    reply = requests.Response()
+    reply._content = f"Invalid key {FAKE_KEY}".encode()
+    assert not search.session.settings.filter_fn(reply)
+    reply._content = b"{}"
+    assert search.session.settings.filter_fn(reply)

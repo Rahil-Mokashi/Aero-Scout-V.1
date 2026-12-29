@@ -273,7 +273,7 @@ AeroScout/
 python -m pytest
 ```
 
-There are 178 tests. Without the dashboard packages, 152 run and the dashboard file is skipped. The dashboard tests also need the `httpx2` package.
+There are 188 tests. Without the dashboard packages, 162 run and the dashboard file is skipped. The dashboard tests also need the `httpx2` package.
 
 The tests block network connections and never read a real `.env`, so they do not call Google Sheets, SerpAPI, Twilio or an email server. This also means they do not prove that the live services accept every request.
 

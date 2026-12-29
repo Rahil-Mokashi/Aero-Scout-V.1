@@ -176,3 +176,22 @@ def test_missing_dependency_is_reported_by_its_own_name(monkeypatch):
     monkeypatch.setattr(sys, "path", [str(REPO / "AeroScout"), *sys.path])
     with pytest.raises(ImportError, match="twilio"):
         runpy.run_path(str(REPO / "AeroScout" / "main.py"), run_name="not_main")
+
+
+def test_contact_details_in_the_wrong_sheet_column_are_not_kept(monkeypatch):
+    lines = []
+    monkeypatch.setattr(
+        app_module.logger, "warning", lambda text, *args: lines.append(text % args)
+    )
+    rows = [
+        {**row(1, "DXB", 300), "city": "someone@example.com"},
+        row(2, "someone@example.com", 300),
+        {"id": 3, "phone": 7000000001},
+    ]
+    app, _, _ = build(rows, {"DXB": 400})
+    report = app.run_once()
+
+    assert [r.status for r in report.routes] == ["no_change", "skipped", "skipped"]
+    assert "someone@" not in "\n".join(app.history._db.iterdump()).lower()
+    assert "someone@" not in str(report).lower()
+    assert "7000000001" not in "\n".join(lines)
